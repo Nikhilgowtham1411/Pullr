@@ -1,4 +1,5 @@
 name: Build Pullr APK
+run-name: Build Pullr APK (${{ github.ref_name }})
 
 on:
   push:
