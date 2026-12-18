@@ -268,6 +268,7 @@ object MediaFetcher {
 
     fun fetch(id: String): Post {
         val sources = listOf<(String) -> Post>(
+            { fromFxV2(it) },
             { fromFx(it) },
             { fromVx(it) },
             { fromSyndication(it) },
@@ -287,7 +288,25 @@ object MediaFetcher {
         )
     }
 
-    // ---- source 1: fxtwitter -------------------------------------------------------------
+    // ---- source 1: FxTwitter API v2 ------------------------------------------------------
+
+    // The newer API wraps the post in "status" (not the legacy "tweet") and exposes
+    // photos/videos/all under status.media. Keep the legacy parser as a fallback.
+    private fun fromFxV2(id: String): Post {
+        val root = JSONObject(httpGet("https://api.fxtwitter.com/2/status/$id"))
+        val status = root.optJSONObject("status") ?: throw FetchException("FxTwitter v2: no status")
+        val media = fxMedia(status.optJSONObject("media"))
+        val author = status.optJSONObject("author")
+        return Post(
+            id = id,
+            authorName = author?.optString("name").orEmpty(),
+            authorHandle = author?.optString("screen_name").orEmpty(),
+            text = status.optString("text"),
+            media = media,
+        )
+    }
+
+    // ---- source 2: legacy fxtwitter -------------------------------------------------------
 
     private fun fromFx(id: String): Post {
         val root = JSONObject(httpGet("https://api.fxtwitter.com/status/$id"))
