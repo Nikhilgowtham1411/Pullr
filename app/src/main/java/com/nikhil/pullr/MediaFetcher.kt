@@ -291,29 +291,53 @@ object MediaFetcher {
             }
         }
         if (noMedia != null) return noMedia
-        throw engineError ?: apiError ?: FetchException("Couldn't load this post.")
+        throw FetchException(
+            (apiError?.message ?: "Couldn't load this post.") + "\n[engine: " +
+                (engineError?.message ?: "no media").replace('\n', ' ').take(120) + "]"
+        )
     }
 
     fun fetch(id: String): Post {
-        val sources = listOf<(String) -> Post>(
-            { fromFxV2(it) },
-            { fromFx(it) },
-            { fromFxMirror(it) },
-            { fromVx(it) },
-            { fromSyndication(it) },
+        val sources = listOf<Pair<String, (String) -> Post>>(
+            "fx2" to { fromFxV2(it) },
+            "fx" to { fromFx(it) },
+            "fixupx" to { fromFxMirror(it) },
+            "vx" to { fromVx(it) },
+            "synd" to { fromSyndication(it) },
+            "og" to { fromOgTags(it) },
         )
         var withoutMedia: Post? = null
-        for (source in sources) {
+        val errors = mutableListOf<String>()
+        for ((name, source) in sources) {
             try {
                 val tweet = source(id)
                 if (tweet.media.isNotEmpty()) return tweet
                 if (withoutMedia == null) withoutMedia = tweet
+                errors.add("$name: no media")
             } catch (e: Exception) {
-                // try the next source
+                errors.add("$name: ${(e.message ?: e.javaClass.simpleName).take(40)}")
             }
         }
         return withoutMedia ?: throw FetchException(
-            "Couldn't load this post. It may be private or deleted, or you may be offline. Try again in a bit."
+            "Couldn't load this post. It may be private or deleted, or you may be offline.\n[" + errors.joinToString(" | ") + "]"
+        )
+    }
+
+    /** Last resort: read the video link from the preview tags that fxtwitter serves to chat-app bots. */
+    private fun fromOgTags(id: String): Post {
+        val html = httpGet(
+            "https://fxtwitter.com/i/status/$id",
+            ua = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
+            accept = "text/html",
+        )
+        fun og(prop: String): String? =
+            Regex("""<meta[^>]+(?:property|name)="$prop"[^>]+content="([^"]*)"""").find(html)?.groupValues?.get(1)
+                ?.replace("&amp;", "&")
+        val video = og("og:video") ?: og("og:video:url") ?: throw FetchException("no og:video")
+        val thumb = og("og:image")
+        return Post(
+            id = id, authorName = "", authorHandle = "", text = og("og:description").orEmpty(),
+            media = listOf(MediaItem(MediaKind.VIDEO, thumb, listOf(Variant(video, labelFromUrl(video, 0), 0)))),
         )
     }
 
@@ -472,12 +496,12 @@ object MediaFetcher {
 
     // ---- helpers -------------------------------------------------------------------------
 
-    private fun httpGet(url: String): String {
+    private fun httpGet(url: String, ua: String = USER_AGENT, accept: String = "application/json"): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", ua)
+            setRequestProperty("Accept", accept)
         }
         try {
             val code = conn.responseCode
