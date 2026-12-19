@@ -121,7 +121,7 @@ object MediaFetcher {
     fun fetchPost(text: String): Post {
         val xId = resolveTweetId(text)
         val post = if (xId != null) {
-            fetch(xId)
+            fetchX(xId)
         } else {
             val url = firstUrl(text) ?: throw FetchException("I couldn't find a link in that. Paste a video link.")
             resolveAnyLink(url)
@@ -266,10 +266,39 @@ object MediaFetcher {
         }
     }
 
+    /**
+     * X post: the fast public endpoints first; if all of them fail (they get blocked/changed often),
+     * fall back to the on-device yt-dlp engine, which reads X directly.
+     */
+    private fun fetchX(id: String): Post {
+        var apiError: FetchException? = null
+        var noMedia: Post? = null
+        try {
+            val p = fetch(id)
+            if (p.media.isNotEmpty()) return p
+            noMedia = p
+        } catch (e: FetchException) {
+            apiError = e
+        }
+        val urls = listOf("https://x.com/i/status/$id", "https://twitter.com/i/status/$id")
+        var engineError: FetchException? = null
+        for (u in urls) {
+            try {
+                val p = EngineResolver.load(u)
+                if (p.media.isNotEmpty()) return p
+            } catch (e: FetchException) {
+                engineError = e
+            }
+        }
+        if (noMedia != null) return noMedia
+        throw engineError ?: apiError ?: FetchException("Couldn't load this post.")
+    }
+
     fun fetch(id: String): Post {
         val sources = listOf<(String) -> Post>(
             { fromFxV2(it) },
             { fromFx(it) },
+            { fromFxMirror(it) },
             { fromVx(it) },
             { fromSyndication(it) },
         )
@@ -311,6 +340,21 @@ object MediaFetcher {
     private fun fromFx(id: String): Post {
         val root = JSONObject(httpGet("https://api.fxtwitter.com/status/$id"))
         val t = root.optJSONObject("tweet") ?: throw FetchException("fxtwitter: no tweet")
+        var media = fxMedia(t.optJSONObject("media"))
+        if (media.isEmpty()) media = fxMedia(t.optJSONObject("quote")?.optJSONObject("media"))
+        val author = t.optJSONObject("author")
+        return Post(
+            id = id,
+            authorName = author?.optString("name").orEmpty(),
+            authorHandle = author?.optString("screen_name").orEmpty(),
+            text = t.optString("text"),
+            media = media,
+        )
+    }
+
+    private fun fromFxMirror(id: String): Post {
+        val root = JSONObject(httpGet("https://api.fixupx.com/status/$id"))
+        val t = root.optJSONObject("tweet") ?: throw FetchException("fixupx: no tweet")
         var media = fxMedia(t.optJSONObject("media"))
         if (media.isEmpty()) media = fxMedia(t.optJSONObject("quote")?.optJSONObject("media"))
         val author = t.optJSONObject("author")
